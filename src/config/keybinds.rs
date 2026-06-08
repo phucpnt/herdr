@@ -287,6 +287,7 @@ pub struct Keybinds {
     pub rename_pane: ActionKeybinds,
     pub edit_scrollback: ActionKeybinds,
     pub git_review: ActionKeybinds,
+    pub feedback_compose: ActionKeybinds,
     pub copy_mode: ActionKeybinds,
     pub focus_pane_left: ActionKeybinds,
     pub focus_pane_down: ActionKeybinds,
@@ -471,6 +472,7 @@ impl Config {
             rename_pane: action!("keys.rename_pane", &self.keys.rename_pane),
             edit_scrollback: action!("keys.edit_scrollback", &self.keys.edit_scrollback),
             git_review: action!("keys.git_review", &self.keys.git_review),
+            feedback_compose: action!("keys.feedback_compose", &self.keys.feedback_compose),
             copy_mode: action!("keys.copy_mode", &self.keys.copy_mode),
             focus_pane_left: action!("keys.focus_pane_left", &self.keys.focus_pane_left),
             focus_pane_down: action!("keys.focus_pane_down", &self.keys.focus_pane_down),
@@ -1570,10 +1572,10 @@ navigate_workspace_up = ["esc", "alt+esc", "enter", "1", "tab", "shift+tab", "le
         let config: Config = toml::from_str(
             r#"
 [keys]
-navigate_workspace_down = ["n", "f"]
+navigate_workspace_down = ["n", "y"]
 
 [[keys.command]]
-key = "prefix+f"
+key = "prefix+y"
 command = "echo hi"
 "#,
         )
@@ -1588,7 +1590,7 @@ command = "echo hi"
         assert!(keybinds
             .navigate
             .workspace_down
-            .matches_direct_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::empty())));
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('y'), KeyModifiers::empty())));
         assert!(!keybinds.custom_commands.is_empty());
         assert!(!diagnostics.iter().any(|diag| {
             diag.contains("disabled keys.navigate_workspace_down")

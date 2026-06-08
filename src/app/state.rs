@@ -757,6 +757,7 @@ pub enum Mode {
     GlobalMenu,
     KeybindHelp,
     Navigator,
+    ComposeFeedback,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1306,6 +1307,8 @@ pub struct AppState {
     pub navigator: NavigatorState,
     pub copy_mode: Option<CopyModeState>,
     pub popup: Option<PopupPane>,
+    /// Buffer for the feedback compose modal ([`Mode::ComposeFeedback`]).
+    pub compose_input: String,
     pub workspace_scroll: usize,
     pub agent_panel_scroll: usize,
     pub tab_scroll: usize,
@@ -1630,6 +1633,7 @@ impl AppState {
             navigator: NavigatorState::default(),
             copy_mode: None,
             popup: None,
+            compose_input: String::new(),
             workspace_scroll: 0,
             agent_panel_scroll: 0,
             tab_scroll: 0,

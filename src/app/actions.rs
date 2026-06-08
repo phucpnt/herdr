@@ -204,6 +204,14 @@ impl AppState {
         false
     }
 
+    /// Open the feedback compose modal, capturing feedback to send into the
+    /// currently focused pane. Focus does not change while the modal is open,
+    /// so the target pane is resolved at submit time.
+    pub(crate) fn open_compose_feedback(&mut self) {
+        self.compose_input.clear();
+        self.mode = Mode::ComposeFeedback;
+    }
+
     #[cfg(test)]
     pub(crate) fn open_navigator(&mut self) {
         let terminal_runtimes = crate::terminal::TerminalRuntimeRegistry::new();

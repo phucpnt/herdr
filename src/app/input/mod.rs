@@ -74,6 +74,58 @@ use super::App;
 // Key handling
 // ---------------------------------------------------------------------------
 
+/// What a key did to the feedback compose modal.
+pub(crate) enum ComposeKeyOutcome {
+    /// Edited the buffer (or ignored); stay in the modal.
+    Handled,
+    /// Discard and close (Esc).
+    Cancel,
+    /// Send the buffer to the focused pane (Ctrl+Enter / Ctrl+S).
+    Submit,
+}
+
+/// Apply a key to the feedback compose buffer. Mode transitions and the actual
+/// send are handled by the caller (see [`ComposeKeyOutcome`]) so this stays
+/// synchronous and shared between the interactive and headless input paths.
+pub(crate) fn apply_compose_feedback_key(
+    state: &mut AppState,
+    key: TerminalKey,
+) -> ComposeKeyOutcome {
+    use crossterm::event::KeyModifiers;
+    let event = key.as_key_event();
+    let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = event.modifiers.contains(KeyModifiers::ALT);
+    match event.code {
+        KeyCode::Esc => return ComposeKeyOutcome::Cancel,
+        // Submit: Ctrl+Enter (Kitty-protocol terminals) or Ctrl+S (universal).
+        KeyCode::Enter if ctrl => return ComposeKeyOutcome::Submit,
+        KeyCode::Char('s') if ctrl => return ComposeKeyOutcome::Submit,
+        KeyCode::Enter => state.compose_input.push('\n'),
+        KeyCode::Char('u') if ctrl => state.compose_input.clear(),
+        KeyCode::Backspace if ctrl || alt => compose_delete_word(&mut state.compose_input),
+        KeyCode::Char('w') if ctrl => compose_delete_word(&mut state.compose_input),
+        KeyCode::Backspace => {
+            state.compose_input.pop();
+        }
+        KeyCode::Char(c) if event.modifiers.difference(KeyModifiers::SHIFT).is_empty() => {
+            state.compose_input.push(c);
+        }
+        _ => {}
+    }
+    ComposeKeyOutcome::Handled
+}
+
+/// Delete the trailing word from the compose buffer (trailing whitespace, then
+/// the preceding run of non-whitespace), mirroring readline `Ctrl+W`.
+fn compose_delete_word(buf: &mut String) {
+    while buf.chars().next_back().is_some_and(char::is_whitespace) {
+        buf.pop();
+    }
+    while buf.chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+        buf.pop();
+    }
+}
+
 impl App {
     pub(super) async fn handle_key(&mut self, key: TerminalKey) {
         match self.state.mode {
@@ -81,13 +133,16 @@ impl App {
             Mode::Prefix => self.handle_prefix_key(key),
             Mode::Navigate => self.handle_navigate_key(key),
             Mode::Copy => self.handle_copy_mode_key(key),
+            Mode::ComposeFeedback => self.handle_compose_feedback_key(key).await,
             _ => {
                 let key_event = key.as_key_event();
                 match self.state.mode {
                     Mode::Onboarding => self.handle_onboarding_key(key_event),
                     Mode::ReleaseNotes => self.handle_release_notes_key(key_event),
                     Mode::ProductAnnouncement => self.handle_product_announcement_key(key_event),
-                    Mode::Prefix | Mode::Navigate | Mode::Copy => unreachable!(),
+                    Mode::Prefix | Mode::Navigate | Mode::Copy | Mode::ComposeFeedback => {
+                        unreachable!()
+                    }
                     Mode::RenameWorkspace | Mode::RenameTab | Mode::RenamePane => {
                         handle_rename_key(&mut self.state, key_event)
                     }
@@ -116,6 +171,10 @@ impl App {
     }
 
     pub(super) async fn handle_paste(&mut self, text: String) {
+        if self.state.mode == Mode::ComposeFeedback {
+            self.state.compose_input.push_str(&text);
+            return;
+        }
         if self.state.mode != Mode::Terminal {
             return;
         }
@@ -125,6 +184,55 @@ impl App {
                 .focused_runtime_in_workspace(&self.terminal_runtimes, ws_idx)
             {
                 let _ = rt.send_paste(text).await;
+            }
+        }
+    }
+
+    async fn handle_compose_feedback_key(&mut self, key: TerminalKey) {
+        match apply_compose_feedback_key(&mut self.state, key) {
+            ComposeKeyOutcome::Handled => {}
+            ComposeKeyOutcome::Cancel => {
+                self.state.compose_input.clear();
+                self.state.mode = Mode::Terminal;
+            }
+            ComposeKeyOutcome::Submit => self.submit_compose_feedback().await,
+        }
+    }
+
+    /// Paste the composed feedback into the focused pane and submit it (Enter).
+    async fn submit_compose_feedback(&mut self) {
+        let text = std::mem::take(&mut self.state.compose_input);
+        self.state.mode = Mode::Terminal;
+        if text.is_empty() {
+            return;
+        }
+        if let Some(ws_idx) = self.state.active {
+            if let Some(rt) = self
+                .state
+                .focused_runtime_in_workspace(&self.terminal_runtimes, ws_idx)
+            {
+                let _ = rt.send_paste(text).await;
+                let _ = rt.send_bytes(bytes::Bytes::from_static(b"\r")).await;
+            }
+        }
+    }
+
+    /// Synchronous submit for the headless server input path (no async context).
+    /// Sends the feedback (plus a trailing Enter) to the focused pane.
+    pub(crate) fn submit_compose_feedback_sync(&mut self) {
+        let text = std::mem::take(&mut self.state.compose_input);
+        self.state.mode = Mode::Terminal;
+        if text.is_empty() {
+            return;
+        }
+        if let Some(ws_idx) = self.state.active {
+            if let Some(rt) = self
+                .state
+                .focused_runtime_in_workspace(&self.terminal_runtimes, ws_idx)
+            {
+                let mut payload = text.into_bytes();
+                payload.push(b'\r');
+                let _ = rt.try_send_bytes(bytes::Bytes::from(payload));
             }
         }
     }

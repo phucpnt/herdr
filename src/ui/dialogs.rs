@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Clear, Paragraph},
+    widgets::{Clear, Paragraph, Wrap},
     Frame,
 };
 
@@ -123,6 +123,56 @@ pub(super) fn render_rename_overlay(app: &AppState, frame: &mut Frame, area: Rec
             .bg(app.palette.surface0)
             .add_modifier(Modifier::BOLD),
     );
+}
+
+pub(super) fn render_compose_feedback_overlay(app: &AppState, frame: &mut Frame, area: Rect) {
+    super::dim_background(frame, area);
+
+    let Some(inner) = render_modal_shell(frame, area, 70, 16, &app.palette) else {
+        return;
+    };
+    if inner.height < 6 {
+        return;
+    }
+
+    let rows = Layout::vertical([
+        Constraint::Length(1), // header
+        Constraint::Length(1), // spacer
+        Constraint::Min(1),    // input body
+        Constraint::Length(1), // spacer
+        Constraint::Length(1), // footer hint
+    ])
+    .areas::<5>(inner);
+
+    render_modal_header(frame, rows[0], "feedback → focused pane", &app.palette);
+
+    // Multi-line input body with a trailing cursor block.
+    let body = rows[2];
+    frame.render_widget(Clear, body);
+    frame.render_widget(
+        Paragraph::new(format!("{}█", app.compose_input))
+            .wrap(Wrap { trim: false })
+            .style(
+                Style::default()
+                    .fg(app.palette.text)
+                    .bg(app.palette.surface0),
+            ),
+        body,
+    );
+
+    let key = Style::default()
+        .fg(app.palette.accent)
+        .add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(app.palette.overlay0);
+    let hint = Line::from(vec![
+        Span::styled(" enter", key),
+        Span::styled(" newline  ", dim),
+        Span::styled("^enter/^s", key),
+        Span::styled(" send  ", dim),
+        Span::styled("esc", key),
+        Span::styled(" cancel", dim),
+    ]);
+    frame.render_widget(Paragraph::new(hint), rows[4]);
 }
 
 pub(crate) fn new_linked_worktree_inner_rect(area: Rect) -> Option<Rect> {

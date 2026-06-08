@@ -448,6 +448,7 @@ impl App {
             navigator: state::NavigatorState::default(),
             copy_mode: None,
             popup: None,
+            compose_input: String::new(),
             workspace_scroll: 0,
             agent_panel_scroll: 0,
             tab_scroll: 0,
@@ -1453,6 +1454,16 @@ impl App {
             }
             Mode::Navigator => {
                 input::handle_navigator_key(&mut self.state, &self.terminal_runtimes, key_event);
+            }
+            Mode::ComposeFeedback => {
+                match input::apply_compose_feedback_key(&mut self.state, key) {
+                    input::ComposeKeyOutcome::Handled => {}
+                    input::ComposeKeyOutcome::Cancel => {
+                        self.state.compose_input.clear();
+                        self.state.mode = Mode::Terminal;
+                    }
+                    input::ComposeKeyOutcome::Submit => self.submit_compose_feedback_sync(),
+                }
             }
             Mode::Terminal => {
                 // Should not be called in terminal mode.

@@ -617,6 +617,7 @@ pub(crate) enum NavigateAction {
     ClosePane,
     EditScrollback,
     GitReview,
+    FeedbackCompose,
     CopyMode,
     Zoom,
     EnterResizeMode,
@@ -711,6 +712,7 @@ fn action_for_key(
         (&kb.rename_pane, NavigateAction::RenamePane),
         (&kb.edit_scrollback, NavigateAction::EditScrollback),
         (&kb.git_review, NavigateAction::GitReview),
+        (&kb.feedback_compose, NavigateAction::FeedbackCompose),
         (&kb.copy_mode, NavigateAction::CopyMode),
         (&kb.focus_pane_left, NavigateAction::FocusPaneLeft),
         (&kb.focus_pane_down, NavigateAction::FocusPaneDown),
@@ -928,6 +930,7 @@ pub(super) fn execute_navigate_action_in_context(
         }
         NavigateAction::EditScrollback => {}
         NavigateAction::GitReview => {}
+        NavigateAction::FeedbackCompose => state.open_compose_feedback(),
         NavigateAction::CopyMode => state.enter_copy_mode(terminal_runtimes),
         NavigateAction::Zoom => {
             state.toggle_zoom();
@@ -1510,7 +1513,7 @@ navigate_pane_down = "ctrl+j"
         let config: Config = toml::from_str(
             r#"
 [keys]
-focus_pane_down = "prefix+f"
+focus_pane_down = "prefix+y"
 "#,
         )
         .unwrap();
@@ -1518,7 +1521,7 @@ focus_pane_down = "prefix+f"
 
         handle_navigate_key(
             &mut state,
-            KeyEvent::new(KeyCode::Char('f'), KeyModifiers::empty()),
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::empty()),
         );
         assert_eq!(state.workspaces[0].focused_pane_id(), Some(root));
 
@@ -2254,6 +2257,92 @@ last_pane = "prefix+tab"
             .await;
         assert!(app.state.popup.is_none());
         assert!(app.terminal_runtimes.get(&popup_terminal_id).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn feedback_compose_opens_edits_and_cancels() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            true,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![Workspace::test_new("test")];
+        app.state.active = Some(0);
+        app.state.mode = Mode::Terminal;
+        app.state.keybinds.feedback_compose = crate::config::ActionKeybinds::prefix("f");
+
+        // prefix+f opens the compose modal.
+        app.handle_key(TerminalKey::new(
+            app.state.prefix_code,
+            app.state.prefix_mods,
+        ))
+        .await;
+        app.handle_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::empty()))
+            .await;
+        assert_eq!(app.state.mode, Mode::ComposeFeedback);
+
+        // Typing builds the buffer; plain Enter inserts a newline.
+        for c in ['h', 'i'] {
+            app.handle_key(TerminalKey::new(KeyCode::Char(c), KeyModifiers::empty()))
+                .await;
+        }
+        app.handle_key(TerminalKey::new(KeyCode::Enter, KeyModifiers::empty()))
+            .await;
+        app.handle_key(TerminalKey::new(KeyCode::Char('x'), KeyModifiers::empty()))
+            .await;
+        assert_eq!(app.state.compose_input, "hi\nx");
+
+        // Esc cancels: clears the buffer and returns to Terminal mode.
+        app.handle_key(TerminalKey::new(KeyCode::Esc, KeyModifiers::empty()))
+            .await;
+        assert_eq!(app.state.mode, Mode::Terminal);
+        assert!(app.state.compose_input.is_empty());
+    }
+
+    #[test]
+    fn compose_feedback_key_classification() {
+        use crate::app::input::{apply_compose_feedback_key, ComposeKeyOutcome};
+        let mut state = state_with_workspaces(&["t"]);
+        state.compose_input.clear();
+
+        // Plain Enter inserts a newline and stays in the modal.
+        assert!(matches!(
+            apply_compose_feedback_key(
+                &mut state,
+                TerminalKey::new(KeyCode::Enter, KeyModifiers::empty())
+            ),
+            ComposeKeyOutcome::Handled
+        ));
+        assert_eq!(state.compose_input, "\n");
+
+        // Ctrl+Enter and Ctrl+S both request submit.
+        assert!(matches!(
+            apply_compose_feedback_key(
+                &mut state,
+                TerminalKey::new(KeyCode::Enter, KeyModifiers::CONTROL)
+            ),
+            ComposeKeyOutcome::Submit
+        ));
+        assert!(matches!(
+            apply_compose_feedback_key(
+                &mut state,
+                TerminalKey::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
+            ),
+            ComposeKeyOutcome::Submit
+        ));
+
+        // Esc requests cancel.
+        assert!(matches!(
+            apply_compose_feedback_key(
+                &mut state,
+                TerminalKey::new(KeyCode::Esc, KeyModifiers::empty())
+            ),
+            ComposeKeyOutcome::Cancel
+        ));
     }
 
     #[test]
