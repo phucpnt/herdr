@@ -42,9 +42,7 @@ impl App {
                 action = ?action,
                 "intercepted terminal direct keybinding before forwarding to pane"
             );
-            if action == super::navigate::NavigateAction::EditScrollback {
-                self.launch_focused_scrollback_editor();
-            } else {
+            if !self.try_launch_overlay_action(action) {
                 super::navigate::execute_navigate_action_in_context(
                     &mut self.state,
                     &mut self.terminal_runtimes,
@@ -84,6 +82,25 @@ impl App {
                 "dropping modifier-only terminal key event instead of forwarding it to pane"
             );
             return None;
+        }
+
+        // A floating popup (e.g. lazygit) captures all non-prefix keys: prefix
+        // and direct keybindings above still apply, but everything else is
+        // forwarded to the off-layout popup runtime instead of the focused pane.
+        if let Some(popup) = self.state.popup.as_ref() {
+            let pane_id = popup.pane_id;
+            let terminal_id = popup.terminal_id.clone();
+            let rt = self.terminal_runtimes.get(&terminal_id)?;
+            rt.scroll_reset();
+            let bytes = rt.encode_terminal_key(key);
+            if bytes.is_empty() {
+                return None;
+            }
+            return Some(PreparedPaneInput {
+                ws_idx: self.state.active.unwrap_or(0),
+                pane_id,
+                bytes: Bytes::from(bytes),
+            });
         }
 
         let ws_idx = self.state.active?;

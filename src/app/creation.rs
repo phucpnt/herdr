@@ -320,6 +320,13 @@ impl App {
         ws_idx: usize,
         pane_id: crate::layout::PaneId,
     ) -> Option<&crate::terminal::TerminalRuntime> {
+        // The popup pane lives outside any tab layout, so resolve it directly
+        // from the registry rather than via the workspace pane map.
+        if let Some(popup) = self.state.popup.as_ref() {
+            if popup.pane_id == pane_id {
+                return self.terminal_runtimes.get(&popup.terminal_id);
+            }
+        }
         self.state
             .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
     }

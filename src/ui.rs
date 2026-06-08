@@ -250,6 +250,13 @@ fn compute_view_internal(
             cell_size,
         );
     }
+    layout_popup(
+        app,
+        terminal_runtimes,
+        terminal_area,
+        resize_panes,
+        cell_size,
+    );
 
     let toast_hit_area = app
         .toast
@@ -325,6 +332,13 @@ fn compute_mobile_view(
             cell_size,
         );
     }
+    layout_popup(
+        app,
+        terminal_runtimes,
+        terminal_area,
+        resize_panes,
+        cell_size,
+    );
     let header_hits = compute_mobile_header_hit_areas(app, header_rect);
 
     let toast_hit_area = app
@@ -349,6 +363,86 @@ fn compute_mobile_view(
         pane_infos,
         split_borders,
     };
+}
+
+/// Position and size the floating popup (if any) over the terminal area, and
+/// resize its PTY to the rendered inner rect. The popup pane lives outside the
+/// tab layout, so this runs separately from `compute_pane_infos`.
+fn layout_popup(
+    app: &mut AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    terminal_area: Rect,
+    resize_panes: bool,
+    cell_size: crate::kitty_graphics::HostCellSize,
+) {
+    let Some(popup) = app.popup.as_mut() else {
+        return;
+    };
+    let w = (terminal_area.width.saturating_mul(8) / 10).max(20);
+    let h = (terminal_area.height.saturating_mul(8) / 10).max(6);
+    let rect = widgets::centered_popup_rect(terminal_area, w, h).unwrap_or(terminal_area);
+    let inner = ratatui::widgets::Block::default()
+        .borders(ratatui::widgets::Borders::ALL)
+        .inner(rect);
+    popup.rect = rect;
+    popup.inner_rect = inner;
+    if resize_panes && inner.width > 0 && inner.height > 0 {
+        if let Some(rt) = terminal_runtimes.get(&popup.terminal_id) {
+            rt.resize(
+                inner.height,
+                inner.width,
+                cell_size.width_px,
+                cell_size.height_px,
+            );
+        }
+    }
+}
+
+/// Render the floating popup: dim the background, draw a bordered box, and
+/// render the popup PTY's grid into it. No-op when no popup is active.
+fn render_popup_overlay(
+    app: &AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    frame: &mut Frame,
+    terminal_area: Rect,
+) {
+    // The popup belongs to Terminal mode; when another overlay (navigator,
+    // settings, …) is open, that overlay owns the screen and input, so keep the
+    // popup hidden behind it until we return to Terminal mode.
+    if app.mode != Mode::Terminal {
+        return;
+    }
+    let Some(popup) = app.popup.as_ref() else {
+        return;
+    };
+
+    // Dim everything behind the modal.
+    {
+        let buf = frame.buffer_mut();
+        for y in terminal_area.y..terminal_area.bottom() {
+            for x in terminal_area.x..terminal_area.right() {
+                let cell = &mut buf[(x, y)];
+                cell.set_style(cell.style().add_modifier(Modifier::DIM));
+            }
+        }
+    }
+
+    let rect = popup.rect;
+    if rect.width < 2 || rect.height < 2 {
+        return;
+    }
+    frame.render_widget(ratatui::widgets::Clear, rect);
+    let block = ratatui::widgets::Block::default()
+        .borders(ratatui::widgets::Borders::ALL)
+        .border_style(Style::default().fg(app.palette.accent))
+        .title(Span::styled(
+            format!(" {} ", popup.title),
+            Style::default().fg(app.palette.accent),
+        ));
+    frame.render_widget(block, rect);
+    if let Some(rt) = terminal_runtimes.get(&popup.terminal_id) {
+        rt.render(frame, popup.inner_rect, true);
+    }
 }
 
 /// Render the UI — reads AppState but does not mutate it.
@@ -411,6 +505,8 @@ pub fn render_with_runtime_registry(
         Mode::Navigator => render_navigator_overlay(app, terminal_runtimes, frame),
         Mode::Terminal => {}
     }
+
+    render_popup_overlay(app, terminal_runtimes, frame, terminal_area);
 }
 
 fn render_notifications(app: &AppState, frame: &mut Frame, terminal_area: Rect) {

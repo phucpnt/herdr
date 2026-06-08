@@ -51,9 +51,8 @@ impl App {
         }
 
         if let Some(action) = action_for_key(&self.state, raw_key, BindingDispatch::Prefix) {
-            if action == NavigateAction::EditScrollback {
-                let previous_mode = self.state.mode;
-                self.launch_focused_scrollback_editor();
+            let previous_mode = self.state.mode;
+            if self.try_launch_overlay_action(action) {
                 finish_action_context(&mut self.state, ActionContext::Prefix, previous_mode);
             } else {
                 execute_navigate_action_in_context(
@@ -89,9 +88,7 @@ impl App {
         }
 
         if let Some(action) = navigate_mode_action_for_key(&self.state, raw_key) {
-            if action == NavigateAction::EditScrollback {
-                self.launch_focused_scrollback_editor();
-            } else {
+            if !self.try_launch_overlay_action(action) {
                 execute_navigate_action_in_context(
                     &mut self.state,
                     &mut self.terminal_runtimes,
@@ -219,6 +216,115 @@ impl App {
         }
         command.spawn()?;
         Ok(())
+    }
+
+    /// Run overlay-launching actions that are `App` methods (they spawn transient
+    /// panes and restore the layout on exit) rather than pure `AppState` mutations.
+    /// Returns `true` when `action` was handled here.
+    pub(super) fn try_launch_overlay_action(&mut self, action: NavigateAction) -> bool {
+        match action {
+            NavigateAction::EditScrollback => {
+                self.launch_focused_scrollback_editor();
+                true
+            }
+            NavigateAction::GitReview => {
+                self.launch_git_review();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn launch_git_review(&mut self) {
+        // Re-triggering while the popup is open toggles it closed (escape hatch).
+        if self.state.popup.is_some() {
+            self.close_popup();
+            return;
+        }
+        let previous_toast = self.state.toast.clone();
+        match self.open_git_review_popup() {
+            Ok(()) => self.sync_toast_deadline(previous_toast),
+            Err(err) => {
+                self.state.toast = Some(crate::app::state::ToastNotification {
+                    kind: crate::app::state::ToastKind::NeedsAttention,
+                    title: "git review failed".to_string(),
+                    context: err.to_string(),
+                    position: None,
+                    target: None,
+                });
+                self.sync_toast_deadline(previous_toast);
+            }
+        }
+    }
+
+    /// Spawn lazygit in an off-layout PTY tracked as `state.popup`. The pane is
+    /// not part of any tab layout; it is rendered as a centered modal over a
+    /// dimmed background and torn down when the process exits (see `api.rs`
+    /// `PaneDied` handling) or when toggled closed.
+    fn open_git_review_popup(&mut self) -> std::io::Result<()> {
+        let ws_idx = self
+            .state
+            .active
+            .ok_or_else(|| std::io::Error::other("no active workspace"))?;
+        let cwd = {
+            let ws = self
+                .state
+                .workspaces
+                .get(ws_idx)
+                .ok_or_else(|| std::io::Error::other("active workspace disappeared"))?;
+            let focused = ws
+                .focused_pane_id()
+                .ok_or_else(|| std::io::Error::other("no focused pane"))?;
+            ws.active_tab().and_then(|tab| {
+                tab.cwd_for_pane(focused, &self.state.terminals, &self.terminal_runtimes)
+            })
+        };
+        let actual_cwd =
+            cwd.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+
+        // Initial PTY size approximates the centered box; the next view-layout
+        // pass resizes it exactly to the rendered inner rect.
+        let area = self.state.view.terminal_area;
+        let cols = ((area.width as u32 * 8 / 10).saturating_sub(2)).clamp(20, 400) as u16;
+        let rows = ((area.height as u32 * 8 / 10).saturating_sub(2)).clamp(6, 200) as u16;
+
+        let (env, _) = self.custom_command_env();
+        let pane_id = crate::layout::PaneId::alloc();
+        let terminal_id = crate::terminal::TerminalId::alloc();
+        let runtime = crate::terminal::TerminalRuntime::spawn_shell_command(
+            pane_id,
+            rows,
+            cols,
+            actual_cwd,
+            "lazygit",
+            &env,
+            self.state.pane_scrollback_limit_bytes,
+            self.state.host_terminal_theme,
+            self.event_tx.clone(),
+            self.render_notify.clone(),
+            self.render_dirty.clone(),
+        )?;
+        self.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        self.state.popup = Some(crate::app::state::PopupPane {
+            pane_id,
+            terminal_id,
+            title: "git review".to_string(),
+            rect: ratatui::layout::Rect::default(),
+            inner_rect: ratatui::layout::Rect::default(),
+        });
+        Ok(())
+    }
+
+    /// Tear down the active popup: shut down its runtime and clear the state.
+    pub(crate) fn close_popup(&mut self) {
+        if let Some(popup) = self.state.popup.take() {
+            if let Some(runtime) = self.terminal_runtimes.remove(&popup.terminal_id) {
+                runtime.shutdown();
+            }
+            self.render_dirty
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.render_notify.notify_one();
+        }
     }
 
     pub(super) fn launch_focused_scrollback_editor(&mut self) {
@@ -510,6 +616,7 @@ pub(crate) enum NavigateAction {
     SplitHorizontal,
     ClosePane,
     EditScrollback,
+    GitReview,
     CopyMode,
     Zoom,
     EnterResizeMode,
@@ -603,6 +710,7 @@ fn action_for_key(
         (&kb.close_tab, NavigateAction::CloseTab),
         (&kb.rename_pane, NavigateAction::RenamePane),
         (&kb.edit_scrollback, NavigateAction::EditScrollback),
+        (&kb.git_review, NavigateAction::GitReview),
         (&kb.copy_mode, NavigateAction::CopyMode),
         (&kb.focus_pane_left, NavigateAction::FocusPaneLeft),
         (&kb.focus_pane_down, NavigateAction::FocusPaneDown),
@@ -819,6 +927,7 @@ pub(super) fn execute_navigate_action_in_context(
             }
         }
         NavigateAction::EditScrollback => {}
+        NavigateAction::GitReview => {}
         NavigateAction::CopyMode => state.enter_copy_mode(terminal_runtimes),
         NavigateAction::Zoom => {
             state.toggle_zoom();
@@ -2092,6 +2201,59 @@ last_pane = "prefix+tab"
         assert_eq!(app.state.mode, Mode::Terminal);
 
         let _ = std::fs::remove_file(output_path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_review_key_opens_floating_popup() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            true,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let mut workspace = Workspace::test_new("test");
+        let root_pane = workspace.tabs[0].root_pane;
+        workspace.tabs[0].runtimes.insert(
+            root_pane,
+            crate::terminal::TerminalRuntime::test_with_scrollback_bytes(20, 5, 4096, b""),
+        );
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        app.state.keybinds.git_review = crate::config::ActionKeybinds::prefix("d");
+
+        app.handle_key(TerminalKey::new(
+            app.state.prefix_code,
+            app.state.prefix_mods,
+        ))
+        .await;
+        app.handle_key(TerminalKey::new(KeyCode::Char('d'), KeyModifiers::empty()))
+            .await;
+
+        // git review opens an off-layout floating popup: the tab layout is
+        // untouched (no split), and a popup runtime is registered.
+        let popup = app.state.popup.as_ref().expect("popup should be open");
+        assert!(app.terminal_runtimes.get(&popup.terminal_id).is_some());
+        assert_eq!(app.state.workspaces[0].tabs[0].panes.len(), 1);
+        assert!(!app.state.workspaces[0].tabs[0].zoomed);
+        assert!(app.overlay_panes.is_empty());
+        assert_eq!(app.state.mode, Mode::Terminal);
+
+        // Re-triggering toggles the popup closed and removes its runtime.
+        let popup_terminal_id = popup.terminal_id.clone();
+        app.handle_key(TerminalKey::new(
+            app.state.prefix_code,
+            app.state.prefix_mods,
+        ))
+        .await;
+        app.handle_key(TerminalKey::new(KeyCode::Char('d'), KeyModifiers::empty()))
+            .await;
+        assert!(app.state.popup.is_none());
+        assert!(app.terminal_runtimes.get(&popup_terminal_id).is_none());
     }
 
     #[test]

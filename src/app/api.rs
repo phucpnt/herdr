@@ -67,6 +67,15 @@ impl App {
         }
 
         if let AppEvent::PaneDied { pane_id } = &ev {
+            // The off-layout popup pane (e.g. lazygit) tears down its own
+            // runtime and clears state; it never reflows the tab layout.
+            if self.state.popup.as_ref().map(|p| p.pane_id) == Some(*pane_id) {
+                self.close_popup();
+                return;
+            }
+        }
+
+        if let AppEvent::PaneDied { pane_id } = &ev {
             if self.runtime_exit_action(*pane_id) == RuntimeExitAction::RespawnShell
                 && self.respawn_shell_for_launch_pane(*pane_id)
             {

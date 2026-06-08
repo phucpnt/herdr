@@ -808,6 +808,19 @@ pub(crate) struct NavigatorState {
     pub expanded_workspaces: std::collections::HashSet<String>,
 }
 
+/// A floating PTY popup (e.g. lazygit for diff review) rendered as a centered,
+/// dimmed-background modal. The pane lives OUTSIDE any tab layout tree; its
+/// runtime is held in `App::terminal_runtimes` keyed by `terminal_id`, and
+/// `rect`/`inner_rect` are recomputed each frame during view layout.
+#[derive(Debug, Clone)]
+pub(crate) struct PopupPane {
+    pub pane_id: PaneId,
+    pub terminal_id: crate::terminal::TerminalId,
+    pub title: String,
+    pub rect: Rect,
+    pub inner_rect: Rect,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CopyModeState {
     pub pane_id: PaneId,
@@ -1292,6 +1305,7 @@ pub struct AppState {
     pub keybind_help: KeybindHelpState,
     pub navigator: NavigatorState,
     pub copy_mode: Option<CopyModeState>,
+    pub popup: Option<PopupPane>,
     pub workspace_scroll: usize,
     pub agent_panel_scroll: usize,
     pub tab_scroll: usize,
@@ -1615,6 +1629,7 @@ impl AppState {
             keybind_help: KeybindHelpState { scroll: 0 },
             navigator: NavigatorState::default(),
             copy_mode: None,
+            popup: None,
             workspace_scroll: 0,
             agent_panel_scroll: 0,
             tab_scroll: 0,
